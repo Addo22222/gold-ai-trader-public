@@ -13,6 +13,7 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 TIMEFRAMES = ["4h", "1h", "15min", "5min"]
+
 BASE_URL = "https://api.twelvedata.com/time_series"
 
 
@@ -21,7 +22,8 @@ def get_candles(symbol, interval):
         BASE_URL,
         params={
             "symbol": symbol,
-            "interval": "outputsize": 60,
+            "interval": interval,
+            "outputsize": 60,
             "timezone": "UTC",
             "apikey": API_KEY
         },
@@ -44,31 +46,37 @@ def get_candles(symbol, interval):
 
 def calculate_xaueur(gold, euro):
     common_times = sorted(set(gold) & set(euro))
+
     candles = []
 
     for timestamp in common_times:
         g = gold[timestamp]
         e = euro[timestamp]
 
-        eo = float(e["open"])
-        eh = float(e["high"])
-        el = float(e["low"])
-        ec = float(e["close"])
+        euro_open = float(e["open"])
+        euro_high = float(e["high"])
+        euro_low = float(e["low"])
+        euro_close = float(e["close"])
 
-        if min(eo, eh, el, ec) <= 0:
+        if min(
+            euro_open,
+            euro_high,
+            euro_low,
+            euro_close
+        ) <= 0:
             continue
 
-        go = float(g["open"])
-        gh = float(g["high"])
-        gl = float(g["low"])
-        gc = float(g["close"])
+        gold_open = float(g["open"])
+        gold_high = float(g["high"])
+        gold_low = float(g["low"])
+        gold_close = float(g["close"])
 
         candles.append({
             "datetime": timestamp,
-            "open": go / eo,
-            "high": gh / el,
-            "low": gl / eh,
-            "close": gc / ec
+            "open": gold_open / euro_open,
+            "high": gold_high / euro_low,
+            "low": gold_low / euro_high,
+            "close": gold_close / euro_close
         })
 
     return candles
@@ -104,7 +112,10 @@ def main():
 
     lines = [
         "GOLD AI TRADER - DATA DIAGNOSTIC",
-        "Synthetic XAUEUR: XAU/USD divided by EUR/USD",
+        "",
+        "Synthetic XAUEUR calculation",
+        "Source: XAU/USD divided by EUR/USD.",
+        "Timezone: UTC",
         "Diagnostic only - NOT a trade signal."
     ]
 
@@ -119,7 +130,7 @@ def main():
             candles = calculate_xaueur(gold, euro)
 
             lines.extend([
-                f"\n===== {timeframe} =====",
+                f"\n===== XAUEUR {timeframe} =====",
                 f"Gold candles received: {len(gold)}",
                 f"Euro candles received: {len(euro)}",
                 f"Gold oldest: {gold_times[0]}",
@@ -129,54 +140,75 @@ def main():
                 f"Matching candles: {len(candles)}"
             ])
 
-            if candles:
-                gold_closes = {
-                    gold[c["datetime"]]["close"]
-                    for c in candles
-                }
+            if not candles:
+                lines.append("No matching candles available.")
+                continue
 
-                euro_closes = {
-                    euro[c["datetime"]]["close"]
-                    for c in candles
-                }
+            gold_closes = {
+                gold[c["datetime"]]["close"]
+                for c in candles
+            }
 
-                latest = candles[-1]
-                timestamp = latest["datetime"]
+            euro_closes = {
+                euro[c["datetime"]]["close"]
+                for c in candles
+            }
 
-                lines.extend([
-                    f"Unique gold closes: {len(gold_closes)}",
-                    f"Unique euro closes: {len(euro_closes)}",
-                    f"Latest matched time: {timestamp}",
-                    f"Latest XAU/USD: {gold[timestamp]['close']}",
-                    f"Latest EUR/USD: {euro[timestamp]['close']}",
-                    f"Estimated XAUEUR: {latest['close']:.5f}"
-                ])
+            latest = candles[-1]
+            timestamp = latest["datetime"]
+
+            lines.extend([
+                f"Unique gold closes: {len(gold_closes)}",
+                f"Unique euro closes: {len(euro_closes)}",
+                f"Latest matched time: {timestamp}",
+                (
+                    "Latest XAU/USD: "
+                    f"{gold[timestamp]['close']}"
+                ),
+                (
+                    "Latest EUR/USD: "
+                    f"{euro[timestamp]['close']}"
+                ),
+                (
+                    "Estimated XAUEUR: "
+                    f"{latest['close']:.5f}"
+                )
+            ])
 
             if len(candles) >= 55:
                 analysis = analyze_timeframe(candles)
+
                 lines.append(
-                    f"Trend check: {analysis.get('trend', 'Unavailable')}"
+                    "Trend check: "
+                    f"{analysis.get('trend', 'Unavailable')}"
                 )
             else:
-                lines.append("Trend check: Not enough matching candles")
+                lines.append(
+                    "Trend check: Not enough matching candles"
+                )
 
         except Exception as error:
             logger.warning(
-                "%s diagnostic failed: %s",
+                "XAUEUR %s diagnostic failed: %s",
                 timeframe,
                 error
             )
+
             lines.append(
-                f"\n{timeframe}: DATA ERROR - {type(error).__name__}"
+                f"\nXAUEUR {timeframe}: "
+                f"DATA ERROR - {type(error).__name__}"
             )
 
     lines.extend([
         "",
-        "This report checks data quality only.",
-        "Do not use estimated prices for live trades."
+        "This is a data diagnostic, not a trading signal.",
+        "Synthetic prices are estimates, not XM quotes.",
+        "Do not use these estimates for live trades."
     ])
 
     send_telegram("\n".join(lines))
+
+    logger.info("Data diagnostic completed.")
 
 
 if __name__ == "__main__":
