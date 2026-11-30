@@ -113,6 +113,7 @@ def main():
             lines.extend([
                 f"\n===== XAUEUR {timeframe} =====",
                 f"Estimated close: {latest['close']:.5f}",
+                f"Candle time: {latest['datetime']}",
                 f"Trend: {analysis['trend']}",
                 f"BOS up: {analysis['bullish_bos']}",
                 f"BOS down: {analysis['bearish_bos']}",
