@@ -106,12 +106,15 @@ def main():
                 )
                 continue
 
-            analysis = analyze_timeframe(candles)
+            analysis = analyze_timeframe(latest = candles[-1]
 
-            latest = candles[-1]
+source_gold = gold[latest["datetime"]]
+source_euro = euro[latest["datetime"]]
 
-            lines.extend([
-                f"\n===== XAUEUR {timeframe} =====",
+lines.extend([
+    f"\n===== XAUEUR {timeframe} =====",
+    f"XAU/USD close: {float(source_gold['close']):.5f}",
+    f"EUR/USD close: {float(source_euro['close']):.5f}",
                 f"Estimated close: {latest['close']:.5f}",
                 f"Candle time: {latest['datetime']}",
                 f"Trend: {analysis['trend']}",
