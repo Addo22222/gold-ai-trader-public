@@ -3,7 +3,7 @@ name: Gold AI Trader Scanner
 
 on:
   schedule:
-    - cron: "*/15 * * * 1-5"
+    - cron: "0 * * * 1-5"
   workflow_dispatch:
 
 permissions:
