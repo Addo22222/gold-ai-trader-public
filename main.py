@@ -1,52 +1,139 @@
 
 import os
+import logging
 import requests
 
+from strategy import analyze_timeframe
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("GOLD AI TRADER")
+
 API_KEY = os.getenv("TWELVE_DATA_API_KEY")
-TOKEN = os.getenv("TELEGRAM_TOKEN")
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+
+TIMEFRAMES = ["4h", "1h", "15min", "5min"]
 
 
-def check_symbol(symbol):
+def get_candles(symbol, interval):
     response = requests.get(
         "https://api.twelvedata.com/time_series",
         params={
             "symbol": symbol,
-            "interval": "5min",
-            "outputsize": 5,
+            "interval": interval,
+            "outputsize": 60,
             "apikey": API_KEY
         },
         timeout=30
     )
 
+    response.raise_for_status()
     data = response.json()
 
-    if "values" in data:
-        return f"{symbol}: SUCCESS - price data received"
+    if "values" not in data:
+        raise RuntimeError(data.get("message", "No candle data"))
 
-    return f"{symbol}: UNAVAILABLE - {data.get('message', 'Unknown error')}"
+    return {
+        candle["datetime"]: candle
+        for candle in data["values"]
+    }
+
+
+def calculate_xaueur(gold, euro):
+    common_times = sorted(set(gold) & set(euro))
+
+    candles = []
+
+    for timestamp in common_times:
+        g = gold[timestamp]
+        e = euro[timestamp]
+
+        euro_open = float(e["open"])
+        euro_high = float(e["high"])
+        euro_low = float(e["low"])
+        euro_close = float(e["close"])
+
+        if min(euro_open, euro_high, euro_low, euro_close) <= 0:
+            continue
+
+        candles.append({
+            "datetime": timestamp,
+            "open": float(g["open"]) / euro_open,
+            "high": float(g["high"]) / euro_low,
+            "low": float(g["low"]) / euro_high,
+            "close": float(g["close"]) / euro_close
+        })
+
+    return candles
+
+
+def send_telegram(message):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+
+    response = requests.post(
+        url,
+        json={
+            "chat_id": TELEGRAM_CHAT_ID,
+            "text": message
+        },
+        timeout=30
+    )
+
+    response.raise_for_status()
 
 
 def main():
-    if not all([API_KEY, TOKEN, CHAT_ID]):
+    if not all([API_KEY, TELEGRAM_TOKEN, TELEGRAM_CHAT_ID]):
         raise RuntimeError("A required GitHub secret is missing.")
 
-    results = [
-        "GOLD AI TRADER - SYMBOL ACCESS TEST",
-        check_symbol("XAU/USD"),
-        check_symbol("EUR/USD"),
+    lines = [
+        "GOLD AI TRADER - MULTI-TIMEFRAME ANALYSIS",
         "",
-        "Test only. No trading signals."
+        "Synthetic XAUEUR calculation from XAU/USD and EUR/USD.",
+        "Not a direct XM price feed or trade signal."
     ]
 
-    requests.post(
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-        json={
-            "chat_id": CHAT_ID,
-            "text": "\n".join(results)
-        },
-        timeout=30
-    ).raise_for_status()
+    for timeframe in TIMEFRAMES:
+        try:
+            gold = get_candles("XAU/USD", timeframe)
+            euro = get_candles("EUR/USD", timeframe)
+
+            candles = calculate_xaueur(gold, euro)
+
+            if len(candles) < 55:
+                lines.append(
+                    f"\nXAUEUR {timeframe}: Not enough matching candles"
+                )
+                continue
+
+            analysis = analyze_timeframe(candles)
+
+            latest = candles[-1]
+
+            lines.extend([
+                f"\n===== XAUEUR {timeframe} =====",
+                f"Estimated close: {latest['close']:.5f}",
+                f"Trend: {analysis['trend']}",
+                f"BOS up: {analysis['bullish_bos']}",
+                f"BOS down: {analysis['bearish_bos']}",
+                f"Sweep up: {analysis['bullish_sweep']}",
+                f"Sweep down: {analysis['bearish_sweep']}"
+            ])
+
+        except Exception as error:
+            logger.warning("XAUEUR %s failed: %s", timeframe, error)
+            lines.append(
+                f"\nXAUEUR {timeframe}: DATA UNAVAILABLE"
+            )
+
+    lines.extend([
+        "",
+        "No entry, stop-loss or take-profit issued.",
+        "Synthetic prices are estimates. Verify on XM MT5."
+    ])
+
+    send_telegram("\n".join(lines))
+    logger.info("Synthetic XAUEUR analysis completed.")
 
 
 if __name__ == "__main__":
