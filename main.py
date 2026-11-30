@@ -13,7 +13,6 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 TIMEFRAMES = ["4h", "1h", "15min", "5min"]
-
 BASE_URL = "https://api.twelvedata.com/time_series"
 
 
@@ -29,11 +28,7 @@ def get_candles(symbol, interval):
         timeout=30
     )
 
-    if response.status_code != 200:
-        raise RuntimeError(
-            f"{symbol} request failed: HTTP {response.status_code}"
-        )
-
+    response.raise_for_status()
     data = response.json()
 
     if "values" not in data:
@@ -49,37 +44,31 @@ def get_candles(symbol, interval):
 
 def calculate_xaueur(gold, euro):
     common_times = sorted(set(gold) & set(euro))
-
     candles = []
 
     for timestamp in common_times:
         g = gold[timestamp]
         e = euro[timestamp]
 
-        euro_open = float(e["open"])
-        euro_high = float(e["high"])
-        euro_low = float(e["low"])
-        euro_close = float(e["close"])
+        eo = float(e["open"])
+        eh = float(e["high"])
+        el = float(e["low"])
+        ec = float(e["close"])
 
-        if min(
-            euro_open,
-            euro_high,
-            euro_low,
-            euro_close
-        ) <= 0:
+        if min(eo, eh, el, ec) <= 0:
             continue
 
-        gold_open = float(g["open"])
-        gold_high = float(g["high"])
-        gold_low = float(g["low"])
-        gold_close = float(g["close"])
+        go = float(g["open"])
+        gh = float(g["high"])
+        gl = float(g["low"])
+        gc = float(g["close"])
 
         candles.append({
             "datetime": timestamp,
-            "open": gold_open / euro_open,
-            "high": gold_high / euro_low,
-            "low": gold_low / euro_high,
-            "close": gold_close / euro_close
+            "open": go / eo,
+            "high": gh / el,
+            "low": gl / eh,
+            "close": gc / ec
         })
 
     return candles
@@ -114,11 +103,9 @@ def main():
         )
 
     lines = [
-        "GOLD AI TRADER - MULTI-TIMEFRAME ANALYSIS",
-        "",
-        "Synthetic XAUEUR calculation",
-        "Source: XAU/USD divided by EUR/USD.",
-        "Not a direct XM price feed or trade signal."
+        "GOLD AI TRADER - DATA DIAGNOSTIC",
+        "Synthetic XAUEUR: XAU/USD divided by EUR/USD",
+        "Diagnostic only - NOT a trade signal."
     ]
 
     for timeframe in TIMEFRAMES:
@@ -126,74 +113,70 @@ def main():
             gold = get_candles("XAU/USD", timeframe)
             euro = get_candles("EUR/USD", timeframe)
 
+            gold_times = sorted(gold)
+            euro_times = sorted(euro)
+
             candles = calculate_xaueur(gold, euro)
 
-            if len(candles) < 55:
-                lines.append(
-                    f"\nXAUEUR {timeframe}: "
-                    "Not enough matching candles"
-                )
-                continue
-
-            analysis = analyze_timeframe(candles)
-
-            if not analysis.get("ready"):
-                lines.append(
-                    f"\nXAUEUR {timeframe}: "
-                    "Analysis not ready"
-                )
-                continue
-
-            latest = candles[-1]
-
-            source_gold = gold[latest["datetime"]]
-            source_euro = euro[latest["datetime"]]
-
             lines.extend([
-                f"\n===== XAUEUR {timeframe} =====",
-                (
-                    "XAU/USD close: "
-                    f"{float(source_gold['close']):.5f}"
-                ),
-                (
-                    "EUR/USD close: "
-                    f"{float(source_euro['close']):.5f}"
-                ),
-                (
-                    "Estimated XAUEUR close: "
-                    f"{latest['close']:.5f}"
-                ),
-                f"Candle time: {latest['datetime']}",
-                f"Trend: {analysis['trend']}",
-                f"BOS up: {analysis['bullish_bos']}",
-                f"BOS down: {analysis['bearish_bos']}",
-                f"Sweep up: {analysis['bullish_sweep']}",
-                f"Sweep down: {analysis['bearish_sweep']}"
+                f"\n===== {timeframe} =====",
+                f"Gold candles received: {len(gold)}",
+                f"Euro candles received: {len(euro)}",
+                f"Gold oldest: {gold_times[0]}",
+                f"Gold newest: {gold_times[-1]}",
+                f"Euro oldest: {euro_times[0]}",
+                f"Euro newest: {euro_times[-1]}",
+                f"Matching candles: {len(candles)}"
             ])
+
+            if candles:
+                gold_closes = {
+                    gold[c["datetime"]]["close"]
+                    for c in candles
+                }
+
+                euro_closes = {
+                    euro[c["datetime"]]["close"]
+                    for c in candles
+                }
+
+                latest = candles[-1]
+                timestamp = latest["datetime"]
+
+                lines.extend([
+                    f"Unique gold closes: {len(gold_closes)}",
+                    f"Unique euro closes: {len(euro_closes)}",
+                    f"Latest matched time: {timestamp}",
+                    f"Latest XAU/USD: {gold[timestamp]['close']}",
+                    f"Latest EUR/USD: {euro[timestamp]['close']}",
+                    f"Estimated XAUEUR: {latest['close']:.5f}"
+                ])
+
+            if len(candles) >= 55:
+                analysis = analyze_timeframe(candles)
+                lines.append(
+                    f"Trend check: {analysis.get('trend', 'Unavailable')}"
+                )
+            else:
+                lines.append("Trend check: Not enough matching candles")
 
         except Exception as error:
             logger.warning(
-                "XAUEUR %s analysis failed: %s",
+                "%s diagnostic failed: %s",
                 timeframe,
                 error
             )
-
             lines.append(
-                f"\nXAUEUR {timeframe}: DATA UNAVAILABLE"
+                f"\n{timeframe}: DATA ERROR - {type(error).__name__}"
             )
 
     lines.extend([
         "",
-        "No entry, stop-loss or take-profit issued.",
-        "Synthetic prices are estimates, not XM quotes.",
-        "Verify all prices on XM MT5 before trading."
+        "This report checks data quality only.",
+        "Do not use estimated prices for live trades."
     ])
 
     send_telegram("\n".join(lines))
-
-    logger.info(
-        "Synthetic XAUEUR multi-timeframe analysis completed."
-    )
 
 
 if __name__ == "__main__":
