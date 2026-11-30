@@ -22,8 +22,8 @@ def get_candles(symbol, interval):
         params={
             "symbol": symbol,
             "interval": "outputsize": 60,
-"timezone": "UTC",
-"apikey": API_KEY
+            "timezone": "UTC",
+            "apikey": API_KEY
         },
         timeout=30
     )
