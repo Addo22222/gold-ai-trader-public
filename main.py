@@ -12,11 +12,11 @@ API_KEY = os.getenv("TWELVE_DATA_API_KEY")
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
-# Controlled test: one forex pair and XAUEUR
 TEST_SYMBOLS = ["EUR/USD", "XAU/EUR"]
+TIMEFRAMES = ["4h", "1h", "15min", "5min"]
 
 
-def get_candles(symbol, interval="5min", outputsize=60):
+def get_candles(symbol, interval, outputsize=60):
     url = "https://api.twelvedata.com/time_series"
 
     response = requests.get(
@@ -29,14 +29,15 @@ def get_candles(symbol, interval="5min", outputsize=60):
         },
         timeout=30
     )
+
     response.raise_for_status()
     data = response.json()
 
     if "values" not in data:
-        message = data.get("message", "No candle data returned")
-        raise RuntimeError(f"{symbol}: {message}")
+        raise RuntimeError(
+            data.get("message", "No candle data returned")
+        )
 
-    # Oldest candle first
     return list(reversed(data["values"]))
 
 
@@ -51,6 +52,7 @@ def send_telegram(message):
         },
         timeout=30
     )
+
     response.raise_for_status()
 
 
@@ -59,45 +61,73 @@ def main():
         raise RuntimeError("One or more GitHub secrets are missing.")
 
     lines = [
-        "GOLD AI TRADER - PRICE DATA TEST",
+        "GOLD AI TRADER - MULTI-TIMEFRAME TEST",
         "",
-        "5-minute candle check (not a trade signal):"
+        "Trend analysis only. NOT a trade signal."
     ]
 
     for symbol in TEST_SYMBOLS:
-        try:
-            candles = get_candles(symbol)
-            analysis = analyze_timeframe(candles)
+        lines.append(f"\n===== {symbol} =====")
+        results = {}
 
-            if not analysis.get("ready"):
-                lines.append(f"\n{symbol}: Not enough candles to analyse.")
-                continue
+        for timeframe in TIMEFRAMES:
+            try:
+                candles = get_candles(symbol, timeframe)
+                analysis = analyze_timeframe(candles)
 
-            latest = candles[-1]
+                if not analysis.get("ready"):
+                    lines.append(
+                        f"{timeframe}: Not enough candles"
+                    )
+                    continue
+
+                results[timeframe] = analysis
+
+                lines.append(
+                    f"{timeframe}: {analysis['trend']}"
+                    f" | BOS up: {analysis['bullish_bos']}"
+                    f" | BOS down: {analysis['bearish_bos']}"
+                    f" | Sweep up: {analysis['bullish_sweep']}"
+                    f" | Sweep down: {analysis['bearish_sweep']}"
+                )
+
+            except Exception as error:
+                logger.warning(
+                    "%s %s failed: %s",
+                    symbol,
+                    timeframe,
+                    error
+                )
+                lines.append(
+                    f"{timeframe}: DATA UNAVAILABLE ({error})"
+                )
+
+        if all(tf in results for tf in TIMEFRAMES):
+            trends = [
+                results[tf]["trend"]
+                for tf in TIMEFRAMES
+            ]
+
+            if all(t == "BULLISH" for t in trends):
+                alignment = "ALL FOUR TIMEFRAMES BULLISH"
+            elif all(t == "BEARISH" for t in trends):
+                alignment = "ALL FOUR TIMEFRAMES BEARISH"
+            else:
+                alignment = "MIXED / NO FULL ALIGNMENT"
 
             lines.append(
-                f"\n{symbol}"
-                f"\nLatest candle: {latest.get('datetime', 'unknown time')}"
-                f"\nClose: {float(latest['close']):.5f}"
-                f"\n5m trend: {analysis['trend']}"
-                f"\nBullish BOS: {'Yes' if analysis['bullish_bos'] else 'No'}"
-                f"\nBearish BOS: {'Yes' if analysis['bearish_bos'] else 'No'}"
-                f"\nBullish liquidity sweep: {'Yes' if analysis['bullish_sweep'] else 'No'}"
-                f"\nBearish liquidity sweep: {'Yes' if analysis['bearish_sweep'] else 'No'}"
+                f"\nMulti-timeframe alignment: {alignment}"
             )
-
-        except Exception as error:
-            logger.warning("Could not analyse %s: %s", symbol, error)
-            lines.append(f"\n{symbol}: DATA UNAVAILABLE - {error}")
 
     lines.extend([
         "",
-        "Test only. No buy/sell signal or trade instruction generated.",
-        "Prices are from Twelve Data, not a direct XM feed."
+        "No entry, stop-loss or take-profit issued.",
+        "Data source: Twelve Data, not a direct XM price feed.",
+        "Verify prices on XM MT5 before trading."
     ])
 
     send_telegram("\n".join(lines))
-    logger.info("Controlled price-data test completed.")
+    logger.info("Multi-timeframe test completed.")
 
 
 if __name__ == "__main__":
