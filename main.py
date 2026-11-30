@@ -40,6 +40,7 @@ def get_supported_pairs():
         for item in data.get("data", [])
     }
 
+
 def check_gold():
     url = "https://api.twelvedata.com/time_series"
 
@@ -53,10 +54,24 @@ def check_gold():
         },
         timeout=30
     )
-    response.raise_for_status()
+
+    if response.status_code != 200:
+        logger.warning(
+            "XAU/EUR data unavailable. HTTP %s",
+            response.status_code
+        )
+        return False
+
     data = response.json()
 
-    return "values" in data
+    if "values" not in data:
+        logger.warning(
+            "XAU/EUR unavailable: %s",
+            data.get("message", "No candle data")
+        )
+        return False
+
+    return True
 
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
