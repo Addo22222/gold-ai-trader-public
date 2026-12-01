@@ -23,8 +23,6 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 BASE_URL = "https://api.twelvedata.com/time_series"
 
-TIMEFRAMES = ("4h", "1h", "15min", "5min")
-
 FX_PAIRS = (
     "EUR/USD",
     "GBP/USD",
@@ -93,7 +91,6 @@ def fetch_candles(symbol, interval):
         candle = dict(item)
         candle["_time"] = parse_timestamp(item["datetime"])
 
-        # Ignore candles that have not closed yet.
         if candle["_time"] + interval_delta(interval) <= now:
             candles.append(candle)
 
@@ -180,7 +177,10 @@ def load_state():
     try:
         state = json.loads(STATE_FILE.read_text())
 
-        if state.get("date") == utc_now().date().isoformat():
+        if (
+            state.get("date") == utc_now().date().isoformat()
+            and isinstance(state.get("sent"), list)
+        ):
             return state
 
     except (OSError, ValueError, TypeError):
@@ -254,10 +254,10 @@ def main():
 
         return cache[key]
 
-    candidates = []
     instruments = list(FX_PAIRS) + ["XAU/EUR"]
+    candidates = []
 
-    # First scan 4H and 1H trends.
+    # Check 4H and 1H trend alignment.
     for symbol in instruments:
         try:
             if symbol == "XAU/EUR":
@@ -270,7 +270,6 @@ def main():
                     get("XAU/USD", "1h"),
                     get("EUR/USD", "1h")
                 )
-
             else:
                 h4 = get(symbol, "4h")
                 h1 = get(symbol, "1h")
@@ -284,9 +283,14 @@ def main():
             ):
                 candidates.append((
                     symbol,
-                    a4["trend"],
-                    a4["score"] + a1["score"]
+                    a4["trend"]
                 ))
+
+                log.info(
+                    "%s: %s higher-timeframe alignment",
+                    symbol,
+                    a4["trend"]
+                )
 
         except Exception as error:
             log.warning(
@@ -299,14 +303,7 @@ def main():
                 f"{symbol}: {type(error).__name__}"
             )
 
-    candidates.sort(
-        key=lambda item: item[2],
-        reverse=True
-    )
-
-    shortlist = candidates[:2]
-
-    if not shortlist:
+    if not candidates:
         log.info(
             "No aligned 4H/1H candidates. "
             "No Telegram message sent."
@@ -314,10 +311,15 @@ def main():
         save_state(state)
         return
 
+    log.info(
+        "Checking lower timeframes for all %s candidates.",
+        len(candidates)
+    )
+
     signals = []
 
-    # Confirm the two strongest candidates on 15M and 5M.
-    for symbol, direction, _score in shortlist:
+    # Confirm EVERY aligned candidate on 15M and 5M.
+    for symbol, direction in candidates:
         try:
             if symbol == "XAU/EUR":
                 m15 = make_synthetic_xaueur(
@@ -329,7 +331,6 @@ def main():
                     get("XAU/USD", "5min"),
                     get("EUR/USD", "5min")
                 )
-
             else:
                 m15 = get(symbol, "15min")
                 m5 = get(symbol, "5min")
@@ -343,6 +344,17 @@ def main():
 
             if signal:
                 signals.append(signal)
+
+                log.info(
+                    "%s: complete %s setup found",
+                    symbol,
+                    signal["direction"]
+                )
+            else:
+                log.info(
+                    "%s: no complete entry setup",
+                    symbol
+                )
 
         except Exception as error:
             log.warning(
@@ -362,7 +374,7 @@ def main():
         save_state(state)
         return
 
-    # If the calendar fails or is stale, alerts are blocked.
+    # Block alerts if news data is unavailable or stale.
     news_block, news_reason = get_news_block()
 
     if news_block:
@@ -371,6 +383,8 @@ def main():
             news_reason
         )
         return
+
+    sent_count = 0
 
     for signal in signals:
         if len(state["sent"]) >= MAX_ALERTS_PER_UTC_DAY:
@@ -389,9 +403,15 @@ def main():
 
         state["sent"].append(unique_key)
         save_state(state)
+        sent_count += 1
 
     log.info(
-        "Scan finished. API candle requests: %s. Errors: %s",
+        "Scan finished. Instruments checked: %s. "
+        "Signals found: %s. Alerts sent: %s. "
+        "API candle requests: %s. Errors: %s",
+        len(instruments),
+        len(signals),
+        sent_count,
         len(cache),
         errors
     )
