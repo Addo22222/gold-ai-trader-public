@@ -23,24 +23,31 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 BASE_URL = "https://api.twelvedata.com/time_series"
 
-FX_PAIRS = (
-    "EUR/USD",
-    "GBP/USD",
-    "USD/JPY",
-    "USD/CHF",
-    "USD/CAD",
-    "AUD/USD",
-    "NZD/USD",
-)
-
 STATE_FILE = Path("alert_state.json")
-MAX_ALERTS_PER_UTC_DAY = 2
+
+MAX_ALERTS_PER_DAY = 2
 REQUEST_PAUSE_SECONDS = 8
 CANDLE_LIMIT = 100
+
+# Ghana uses UTC.
+START_HOUR = 6
+END_HOUR = 20
+
+# XAUEUR must be the first alert.
+INSTRUMENTS = ["XAUEUR", "XAUUSD"]
 
 
 def utc_now():
     return datetime.now(timezone.utc)
+
+
+def within_trading_hours():
+    now = utc_now()
+
+    return (
+        now.weekday() < 5
+        and START_HOUR <= now.hour < END_HOUR
+    )
 
 
 def parse_timestamp(value):
@@ -109,7 +116,6 @@ def make_synthetic_xaueur(gold, euro):
     gold_by_time = {
         c["datetime"]: c for c in gold
     }
-
     euro_by_time = {
         c["datetime"]: c for c in euro
     }
@@ -174,11 +180,13 @@ def send_telegram(message):
 
 
 def load_state():
+    today = utc_now().date().isoformat()
+
     try:
         state = json.loads(STATE_FILE.read_text())
 
         if (
-            state.get("date") == utc_now().date().isoformat()
+            state.get("date") == today
             and isinstance(state.get("sent"), list)
         ):
             return state
@@ -187,7 +195,7 @@ def load_state():
         pass
 
     return {
-        "date": utc_now().date().isoformat(),
+        "date": today,
         "sent": []
     }
 
@@ -196,6 +204,15 @@ def save_state(state):
     STATE_FILE.write_text(
         json.dumps(state, indent=2)
     )
+
+
+def already_sent(state, symbol):
+    for item in state["sent"]:
+        # Supports both the new and previous state formats.
+        if item == symbol or str(item).startswith(symbol + ":"):
+            return True
+
+    return False
 
 
 def format_signal(signal):
@@ -209,19 +226,27 @@ def format_signal(signal):
         f"TP1 (1R): {signal['tp1']:.5f}\n"
         f"TP2 (2R): {signal['tp2']:.5f}\n"
         f"TP3 (3R): {signal['tp3']:.5f}\n"
-        "Risk: Not calculated. Check lot size, "
-        "account balance and XM contract specifications.\n"
+        "Risk: Check lot size and XM contract specifications.\n"
         f"Reason: {', '.join(signal['reasons'])}\n"
         "Timeframes: 4H + 1H trend; "
         "15M + 5M confirmation\n"
-        f"UTC: {utc_now().strftime('%Y-%m-%d %H:%M')}\n\n"
+        f"Ghana time: {utc_now().strftime('%Y-%m-%d %H:%M')} GMT\n\n"
         "Confirm price and spread on XM MT5. "
         "XAUEUR is synthetic XAU/USD divided by EUR/USD, "
-        "not an XM quote. Paper-test before risking money."
+        "not a direct XM quote. Paper-test before risking money."
     )
 
 
 def main():
+    now = utc_now()
+
+    if not within_trading_hours():
+        log.info(
+            "Outside Ghana trading window or weekend. "
+            "No scan or Telegram alert."
+        )
+        return
+
     if not all((
         API_KEY,
         TELEGRAM_TOKEN,
@@ -233,12 +258,11 @@ def main():
 
     state = load_state()
 
-    if len(state["sent"]) >= MAX_ALERTS_PER_UTC_DAY:
+    if len(state["sent"]) >= MAX_ALERTS_PER_DAY:
         log.info("Daily alert limit already reached.")
         return
 
     cache = {}
-    errors = []
 
     def get(symbol, timeframe):
         key = (symbol, timeframe)
@@ -254,90 +278,49 @@ def main():
 
         return cache[key]
 
-    instruments = list(FX_PAIRS) + ["XAU/EUR"]
-    candidates = []
+    def get_instrument_candles(symbol, timeframe):
+        if symbol == "XAUEUR":
+            gold = get("XAU/USD", timeframe)
+            euro = get("EUR/USD", timeframe)
 
-    # Check 4H and 1H trend alignment.
-    for symbol in instruments:
-        try:
-            if symbol == "XAU/EUR":
-                h4 = make_synthetic_xaueur(
-                    get("XAU/USD", "4h"),
-                    get("EUR/USD", "4h")
-                )
+            return make_synthetic_xaueur(gold, euro)
 
-                h1 = make_synthetic_xaueur(
-                    get("XAU/USD", "1h"),
-                    get("EUR/USD", "1h")
-                )
-            else:
-                h4 = get(symbol, "4h")
-                h1 = get(symbol, "1h")
-
-            a4 = trend_analysis(h4)
-            a1 = trend_analysis(h1)
-
-            if (
-                a4["trend"] in ("BULLISH", "BEARISH")
-                and a4["trend"] == a1["trend"]
-            ):
-                candidates.append((
-                    symbol,
-                    a4["trend"]
-                ))
-
-                log.info(
-                    "%s: %s higher-timeframe alignment",
-                    symbol,
-                    a4["trend"]
-                )
-
-        except Exception as error:
-            log.warning(
-                "%s higher-timeframe scan skipped: %s",
-                symbol,
-                error
-            )
-
-            errors.append(
-                f"{symbol}: {type(error).__name__}"
-            )
-
-    if not candidates:
-        log.info(
-            "No aligned 4H/1H candidates. "
-            "No Telegram message sent."
-        )
-        save_state(state)
-        return
-
-    log.info(
-        "Checking lower timeframes for all %s candidates.",
-        len(candidates)
-    )
+        return get("XAU/USD", timeframe)
 
     signals = []
 
-    # Confirm EVERY aligned candidate on 15M and 5M.
-    for symbol, direction in candidates:
-        try:
-            if symbol == "XAU/EUR":
-                m15 = make_synthetic_xaueur(
-                    get("XAU/USD", "15min"),
-                    get("EUR/USD", "15min")
-                )
+    # XAUEUR is always evaluated first.
+    for symbol in INSTRUMENTS:
+        if already_sent(state, symbol):
+            log.info("%s alert already sent today.", symbol)
+            continue
 
-                m5 = make_synthetic_xaueur(
-                    get("XAU/USD", "5min"),
-                    get("EUR/USD", "5min")
+        if len(state["sent"]) >= MAX_ALERTS_PER_DAY:
+            break
+
+        try:
+            h4 = get_instrument_candles(symbol, "4h")
+            h1 = get_instrument_candles(symbol, "1h")
+
+            trend4 = trend_analysis(h4)["trend"]
+            trend1 = trend_analysis(h1)["trend"]
+
+            if (
+                trend4 not in ("BULLISH", "BEARISH")
+                or trend4 != trend1
+            ):
+                log.info(
+                    "%s: no aligned 4H/1H trend.",
+                    symbol
                 )
-            else:
-                m15 = get(symbol, "15min")
-                m5 = get(symbol, "5min")
+                continue
+
+            m15 = get_instrument_candles(symbol, "15min")
+            m5 = get_instrument_candles(symbol, "5min")
 
             signal = build_signal(
                 symbol,
-                direction,
+                trend4,
                 m15,
                 m5
             )
@@ -346,35 +329,48 @@ def main():
                 signals.append(signal)
 
                 log.info(
-                    "%s: complete %s setup found",
+                    "%s: complete %s setup found.",
                     symbol,
                     signal["direction"]
                 )
             else:
                 log.info(
-                    "%s: no complete entry setup",
+                    "%s: no complete entry setup.",
                     symbol
                 )
 
         except Exception as error:
-            log.warning(
-                "%s lower-timeframe scan skipped: %s",
+            log.exception(
+                "%s scan failed: %s",
                 symbol,
                 error
             )
 
-            errors.append(
-                f"{symbol}: {type(error).__name__}"
-            )
-
     if not signals:
-        log.info(
-            "No complete setup. No Telegram message sent."
-        )
-        save_state(state)
+        log.info("No complete setup. No Telegram message sent.")
         return
 
-    # Block alerts if news data is unavailable or stale.
+    # Do not allow XAUUSD to be sent before XAUEUR.
+    xaueur_sent = already_sent(state, "XAUEUR")
+
+    xaueur_signal = next(
+        (s for s in signals if s["symbol"] == "XAUEUR"),
+        None
+    )
+
+    xauusd_signal = next(
+        (s for s in signals if s["symbol"] == "XAUUSD"),
+        None
+    )
+
+    # XAUEUR must be available or already sent today.
+    if not xaueur_sent and not xaueur_signal:
+        log.info(
+            "XAUEUR compulsory setup not found. "
+            "XAUUSD alert held back."
+        )
+        return
+
     news_block, news_reason = get_news_block()
 
     if news_block:
@@ -384,36 +380,41 @@ def main():
         )
         return
 
+    ordered_signals = []
+
+    if xaueur_signal:
+        ordered_signals.append(xaueur_signal)
+
+    if xauusd_signal and (
+        xaueur_sent or xaueur_signal is not None
+    ):
+        ordered_signals.append(xauusd_signal)
+
     sent_count = 0
 
-    for signal in signals:
-        if len(state["sent"]) >= MAX_ALERTS_PER_UTC_DAY:
+    for signal in ordered_signals:
+        if len(state["sent"]) >= MAX_ALERTS_PER_DAY:
             break
 
-        unique_key = (
-            f"{signal['symbol']}:"
-            f"{signal['direction']}:"
-            f"{utc_now().date().isoformat()}"
-        )
+        symbol = signal["symbol"]
 
-        if unique_key in state["sent"]:
+        if already_sent(state, symbol):
             continue
 
         send_telegram(format_signal(signal))
 
-        state["sent"].append(unique_key)
+        state["sent"].append(symbol)
         save_state(state)
         sent_count += 1
 
+        log.info("%s Telegram alert sent.", symbol)
+
     log.info(
-        "Scan finished. Instruments checked: %s. "
-        "Signals found: %s. Alerts sent: %s. "
-        "API candle requests: %s. Errors: %s",
-        len(instruments),
+        "Scan finished. Signals found: %s. "
+        "Alerts sent: %s. API requests: %s.",
         len(signals),
         sent_count,
-        len(cache),
-        errors
+        len(cache)
     )
 
 
