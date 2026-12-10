@@ -1,13 +1,13 @@
-
 name: Gold AI Trader Scanner
 
 on:
   schedule:
-    - cron: "*/15 6-19 * * 1-5"
+    # Ghana is UTC. Scan repeatedly inside the morning and afternoon windows.
+    - cron: "*/15 8-13,14-19 * * 1-5"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: gold-ai-trader-scan
@@ -16,18 +16,11 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-
     steps:
       - name: Download project
         uses: actions/checkout@v4
-
-      - name: Restore alert limit state
-        uses: actions/cache@v4
         with:
-          path: alert_state.json
-          key: alert-state-${{ github.run_id }}
-          restore-keys: |
-            alert-state-
+          persist-credentials: true
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -43,3 +36,16 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
         run: python main.py
+
+      - name: Save daily alert state
+        if: always()
+        run: |
+          if [ -f alert_state.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add alert_state.json
+            if ! git diff --cached --quiet; then
+              git commit -m "Update daily trading alert state"
+              git push
+            fi
+          fi
