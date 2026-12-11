@@ -2,8 +2,8 @@ name: Gold AI Trader Scanner
 
 on:
   schedule:
-    # Ghana is UTC. Scan repeatedly inside the morning and afternoon windows.
-    - cron: "*/15 8-13,14-19 * * 1-5"
+    # Ghana is UTC. Scan every 15 minutes from 06:00 through 19:45, Monday-Friday.
+    - cron: "*/15 6-19 * * 1-5"
   workflow_dispatch:
 
 permissions:
