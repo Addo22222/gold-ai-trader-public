@@ -20,9 +20,10 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 BASE_URL = "https://api.twelvedata.com/time_series"
 STATE_FILE = Path("alert_state.json")
 
-# Ghana time is UTC. The morning slot is reserved for XAUEUR.
-MORNING_START, MORNING_END = 8, 14
-AFTERNOON_START, AFTERNOON_END = 14, 20
+# Ghana time is UTC. Scan from 06:00 through 19:59 GMT.
+# XAUEUR has its own morning slot; Forex has an independent afternoon slot.
+MORNING_START, MORNING_END = 6, 13
+AFTERNOON_START, AFTERNOON_END = 13, 20
 REQUEST_PAUSE_SECONDS = 8
 CANDLE_LIMIT = 100
 
@@ -212,11 +213,8 @@ def main():
         log.info("%s slot already completed today.", slot)
         return
 
-    # Afternoon Forex alert is only allowed after the compulsory morning XAUEUR alert.
-    if slot == "afternoon" and "morning" not in state["sent_slots"]:
-        log.warning("Afternoon slot held: compulsory morning XAUEUR alert was not sent.")
-        return
-
+    # The two slots are independent: a missing morning XAUEUR alert must never
+    # prevent the afternoon Forex scan.
     cache = {}
 
     def get_candles(symbol, interval):
