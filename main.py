@@ -222,12 +222,10 @@ def main():
         log.info("Daily limit reached (%d/%d). No further scan or alert.", state["alerts_sent"], MAX_DAILY_ALERTS)
         return
 
-    # XAUEUR is compulsory and gets priority. It is checked on every scheduled
-    # run until a valid XAUEUR setup is sent. Forex alerts are only sent after it.
-    if "XAUEUR" not in sent_symbols:
-        symbols_to_scan = ["XAUEUR"]
-    else:
-        symbols_to_scan = [s for s in FOREX_PAIRS if s not in sent_symbols]
+    # Scan XAUEUR and every eligible Forex pair on every run throughout the day.
+    # XAUEUR remains compulsory and has first-alert priority; Forex candidates
+    # are evaluated continuously but held until the XAUEUR alert has been sent.
+    symbols_to_scan = ["XAUEUR"] + [s for s in FOREX_PAIRS if s not in sent_symbols]
 
     if not symbols_to_scan:
         log.info("No unsent symbols remain for today's alert allowance.")
