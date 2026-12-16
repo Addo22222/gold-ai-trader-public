@@ -44,7 +44,7 @@ def trend_analysis(candles):
 
 
 def _ohlc(candle):
-    return tuple(float(candle[k]) for k in ("open", "high", "low", "close"))
+    return tuple(float(c[k]) for k in ("open", "high", "low", "close"))
 
 
 def _market_structure(candles, direction):
@@ -98,11 +98,18 @@ def _market_structure(candles, direction):
 def build_signal(symbol, higher_direction, m15, m5, trend4=None, trend1=None):
     if len(m15) < 60 or len(m5) < 60:
         return None
-    if trend4 and trend1 and (trend4 != trend1 or trend4 != higher_direction):
+
+    # The 4H must provide a clear direction. 1H and 15M may be neutral
+    # during a pullback, but they must not actively oppose the 4H direction.
+    if higher_direction not in ("BULLISH", "BEARISH"):
+        return None
+    if trend4 and trend4 != higher_direction:
+        return None
+    if trend1 and trend1 not in (higher_direction, "NEUTRAL"):
         return None
 
     m15_trend = trend_analysis(m15)["trend"]
-    if m15_trend != higher_direction:
+    if m15_trend not in (higher_direction, "NEUTRAL"):
         return None
 
     atr = calculate_atr(m5)
@@ -123,31 +130,42 @@ def build_signal(symbol, higher_direction, m15, m5, trend4=None, trend1=None):
     if not structure:
         return None
 
+    structural = (
+        structure["sweep"] or structure["bos"]
+        or structure["choch"] or structure["fvg"]
+    )
+
     if higher_direction == "BULLISH":
         candle_ok = bullish_candle
-        structural = structure["sweep"] or structure["bos"] or structure["choch"] or structure["fvg"]
         if not candle_ok or not structural:
             return None
         stop = min(float(c["low"]) for c in m5[-6:-1])
         risk = entry - stop
         direction = "BUY"
-    elif higher_direction == "BEARISH":
+    else:
         candle_ok = bearish_candle
-        structural = structure["sweep"] or structure["bos"] or structure["choch"] or structure["fvg"]
         if not candle_ok or not structural:
             return None
         stop = max(float(c["high"]) for c in m5[-6:-1])
         risk = stop - entry
         direction = "SELL"
-    else:
-        return None
 
-    if risk < 0.5 * atr or risk > 2.5 * atr:
+    if risk <= 0 or risk < 0.5 * atr or risk > 2.5 * atr:
         return None
 
     score = 2
-    reasons = ["4H and 1H EMA trend alignment", "15M trend agrees with higher timeframes"]
-    score += 1
+    reasons = ["4H directional trend bias"]
+    if trend1 == higher_direction:
+        score += 1
+        reasons.append("1H trend confirms 4H direction")
+    elif trend1 == "NEUTRAL":
+        reasons.append("1H is neutral; no opposing trend")
+    if m15_trend == higher_direction:
+        score += 1
+        reasons.append("15M trend confirms direction")
+    else:
+        reasons.append("15M is neutral; pullback allowed")
+
     if structure["sweep"]:
         score += 2
         reasons.append("5M liquidity sweep and reclaim")
@@ -166,10 +184,14 @@ def build_signal(symbol, higher_direction, m15, m5, trend4=None, trend1=None):
     if candle_ok:
         score += 1
         reasons.append("5M directional candle confirmation")
+
+    score += 1
     reasons.append("ATR-based stop distance passed")
 
     score = min(score, 10)
-    if score < 6:
+    # Slightly more flexible than the old 6/10 gate, while still requiring
+    # a directional 4H bias, a confirmed 5M candle and structural evidence.
+    if score < 5:
         return None
 
     if direction == "BUY":
