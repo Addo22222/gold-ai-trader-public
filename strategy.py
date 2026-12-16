@@ -44,7 +44,7 @@ def trend_analysis(candles):
 
 
 def _ohlc(candle):
-    return tuple(float(c[k]) for k in ("open", "high", "low", "close"))
+    return tuple(float(candle[k]) for k in ("open", "high", "low", "close"))
 
 
 def _market_structure(candles, direction):
@@ -112,98 +112,103 @@ def build_signal(symbol, higher_direction, m15, m5, trend4=None, trend1=None):
     if m15_trend not in (higher_direction, "NEUTRAL"):
         return None
 
-    atr = calculate_atr(m5)
-    if atr is None or atr <= 0:
-        return None
+    # The GitHub scanner runs hourly to stay within the data provider's
+    # request allowance. Check the most recent 12 closed 5M candles so a
+    # valid trigger earlier in that hour is not automatically missed.
+    first_index = max(59, len(m5) - 12)
+    for end_index in range(len(m5) - 1, first_index - 1, -1):
+        recent_m5 = m5[:end_index + 1]
+        atr = calculate_atr(recent_m5)
+        if atr is None or atr <= 0:
+            continue
 
-    op, high, low, entry = _ohlc(m5[-1])
-    candle_range = high - low
-    if candle_range <= 0 or candle_range > 2.0 * atr:
-        return None
+        op, high, low, entry = _ohlc(recent_m5[-1])
+        candle_range = high - low
+        if candle_range <= 0 or candle_range > 2.0 * atr:
+            continue
 
-    body = abs(entry - op)
-    close_position = (entry - low) / candle_range
-    bullish_candle = entry > op and close_position >= 0.70 and body >= 0.25 * atr
-    bearish_candle = entry < op and close_position <= 0.30 and body >= 0.25 * atr
+        body = abs(entry - op)
+        close_position = (entry - low) / candle_range
+        bullish_candle = entry > op and close_position >= 0.70 and body >= 0.25 * atr
+        bearish_candle = entry < op and close_position <= 0.30 and body >= 0.25 * atr
 
-    structure = _market_structure(m5, higher_direction)
-    if not structure:
-        return None
+        structure = _market_structure(recent_m5, higher_direction)
+        if not structure:
+            continue
 
-    structural = (
-        structure["sweep"] or structure["bos"]
-        or structure["choch"] or structure["fvg"]
-    )
+        structural = (
+            structure["sweep"] or structure["bos"]
+            or structure["choch"] or structure["fvg"]
+        )
 
-    if higher_direction == "BULLISH":
-        candle_ok = bullish_candle
-        if not candle_ok or not structural:
-            return None
-        stop = min(float(c["low"]) for c in m5[-6:-1])
-        risk = entry - stop
-        direction = "BUY"
-    else:
-        candle_ok = bearish_candle
-        if not candle_ok or not structural:
-            return None
-        stop = max(float(c["high"]) for c in m5[-6:-1])
-        risk = stop - entry
-        direction = "SELL"
+        if higher_direction == "BULLISH":
+            candle_ok = bullish_candle
+            if not candle_ok or not structural:
+                continue
+            stop = min(float(c["low"]) for c in recent_m5[-6:-1])
+            risk = entry - stop
+            direction = "BUY"
+        else:
+            candle_ok = bearish_candle
+            if not candle_ok or not structural:
+                continue
+            stop = max(float(c["high"]) for c in recent_m5[-6:-1])
+            risk = stop - entry
+            direction = "SELL"
 
-    if risk <= 0 or risk < 0.5 * atr or risk > 2.5 * atr:
-        return None
+        if risk <= 0 or risk < 0.5 * atr or risk > 2.5 * atr:
+            continue
 
-    score = 2
-    reasons = ["4H directional trend bias"]
-    if trend1 == higher_direction:
+        score = 2
+        reasons = ["4H directional trend bias"]
+        if trend1 == higher_direction:
+            score += 1
+            reasons.append("1H trend confirms 4H direction")
+        elif trend1 == "NEUTRAL":
+            reasons.append("1H is neutral; no opposing trend")
+        if m15_trend == higher_direction:
+            score += 1
+            reasons.append("15M trend confirms direction")
+        else:
+            reasons.append("15M is neutral; pullback allowed")
+
+        if structure["sweep"]:
+            score += 2
+            reasons.append("5M liquidity sweep and reclaim")
+        if structure["bos"]:
+            score += 2
+            reasons.append("5M break of structure (BOS)")
+        if structure["choch"]:
+            score += 1
+            reasons.append("5M change of character (CHOCH) approximation")
+        if structure["fvg"]:
+            score += 1
+            reasons.append("5M fair value gap (FVG) approximation")
+        if structure["ob"]:
+            score += 1
+            reasons.append("Recent order-block proxy")
+        if candle_ok:
+            score += 1
+            reasons.append("5M directional candle confirmation")
         score += 1
-        reasons.append("1H trend confirms 4H direction")
-    elif trend1 == "NEUTRAL":
-        reasons.append("1H is neutral; no opposing trend")
-    if m15_trend == higher_direction:
-        score += 1
-        reasons.append("15M trend confirms direction")
-    else:
-        reasons.append("15M is neutral; pullback allowed")
+        reasons.append("ATR-based stop distance passed")
 
-    if structure["sweep"]:
-        score += 2
-        reasons.append("5M liquidity sweep and reclaim")
-    if structure["bos"]:
-        score += 2
-        reasons.append("5M break of structure (BOS)")
-    if structure["choch"]:
-        score += 1
-        reasons.append("5M change of character (CHOCH) approximation")
-    if structure["fvg"]:
-        score += 1
-        reasons.append("5M fair value gap (FVG) approximation")
-    if structure["ob"]:
-        score += 1
-        reasons.append("Recent order-block proxy")
-    if candle_ok:
-        score += 1
-        reasons.append("5M directional candle confirmation")
+        score = min(score, 10)
+        if score < 5:
+            continue
 
-    score += 1
-    reasons.append("ATR-based stop distance passed")
+        if direction == "BUY":
+            tp1, tp2, tp3 = entry + risk, entry + 2 * risk, entry + 3 * risk
+        else:
+            tp1, tp2, tp3 = entry - risk, entry - 2 * risk, entry - 3 * risk
 
-    score = min(score, 10)
-    # Slightly more flexible than the old 6/10 gate, while still requiring
-    # a directional 4H bias, a confirmed 5M candle and structural evidence.
-    if score < 5:
-        return None
+        return {
+            "symbol": symbol, "direction": direction,
+            "entry": entry, "stop": stop,
+            "tp1": tp1, "tp2": tp2, "tp3": tp3,
+            "rr_tp2": 2.0, "score": score,
+            "structure_strength": sum(bool(v) for v in structure.values()),
+            "reasons": reasons,
+        }
 
-    if direction == "BUY":
-        tp1, tp2, tp3 = entry + risk, entry + 2 * risk, entry + 3 * risk
-    else:
-        tp1, tp2, tp3 = entry - risk, entry - 2 * risk, entry - 3 * risk
-
-    return {
-        "symbol": symbol, "direction": direction,
-        "entry": entry, "stop": stop,
-        "tp1": tp1, "tp2": tp2, "tp3": tp3,
-        "rr_tp2": 2.0, "score": score,
-        "structure_strength": sum(bool(v) for v in structure.values()),
-        "reasons": reasons,
-    }
+    return None
