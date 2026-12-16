@@ -1,7 +1,8 @@
 {
   "date": "2026-12-16",
-  "alerts_sent": 1,
+  "alerts_sent": 2,
   "sent_symbols_list": [
-    "USD/CAD"
+    "USD/CAD",
+    "XAUEUR"
   ]
 }
