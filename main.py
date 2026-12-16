@@ -20,7 +20,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 BASE_URL = "https://api.twelvedata.com/time_series"
 STATE_FILE = Path("alert_state.json")
 
-# Ghana time is UTC. Scan continuously during the full 06:00-19:59 window.
+# Ghana time is UTC. Forex/metals are scanned during the preferred session.
 SCAN_START_HOUR = 6
 SCAN_END_HOUR = 20
 MAX_DAILY_ALERTS = 2
@@ -31,7 +31,7 @@ FOREX_PAIRS = [
     "EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF",
     "USD/CAD", "AUD/USD", "NZD/USD",
 ]
-
+CRYPTO_PAIRS = ["BTC/USD"]
 INTERVALS = ("4h", "1h", "15min", "5min")
 
 
@@ -39,7 +39,7 @@ def utc_now():
     return datetime.now(timezone.utc)
 
 
-def trading_window_open(now=None):
+def forex_window_open(now=None):
     now = now or utc_now()
     return now.weekday() < 5 and SCAN_START_HOUR <= now.hour < SCAN_END_HOUR
 
@@ -137,17 +137,15 @@ def load_state():
     try:
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         if state.get("date") == today:
-            # Migrate the previous sent_slots format without losing today's alerts.
-            sent_symbols = state.get("sent_symbols", {})
-            if isinstance(sent_symbols, dict):
-                sent = list(sent_symbols.values())
-            elif isinstance(sent_symbols, list):
-                sent = sent_symbols
-            else:
-                sent = []
-            for symbol in sent:
-                if symbol and symbol not in state.get("sent_symbols_list", []):
-                    state.setdefault("sent_symbols_list", []).append(symbol)
+            old_symbols = state.get("sent_symbols", {})
+            if isinstance(old_symbols, dict):
+                old_symbols = list(old_symbols.values())
+            elif not isinstance(old_symbols, list):
+                old_symbols = []
+            sent = state.setdefault("sent_symbols_list", [])
+            for symbol in old_symbols:
+                if symbol and symbol not in sent:
+                    sent.append(symbol)
             state.setdefault("sent_symbols_list", [])
             state.setdefault("alerts_sent", len(state["sent_symbols_list"]))
             state["alerts_sent"] = max(state["alerts_sent"], len(state["sent_symbols_list"]))
@@ -167,8 +165,11 @@ def get_signal_for_symbol(symbol, get_candles):
     trend4 = trend_analysis(h4)["trend"]
     trend1 = trend_analysis(h1)["trend"]
 
-    if trend4 not in ("BULLISH", "BEARISH") or trend4 != trend1:
-        log.info("%s rejected: 4H/1H trend not aligned.", symbol)
+    if trend4 not in ("BULLISH", "BEARISH"):
+        log.info("%s rejected: 4H has no clear directional bias.", symbol)
+        return None
+    if trend1 not in (trend4, "NEUTRAL"):
+        log.info("%s rejected: 1H trend actively opposes 4H.", symbol)
         return None
 
     m15 = get_candles(symbol, "15min")
@@ -177,40 +178,44 @@ def get_signal_for_symbol(symbol, get_candles):
     if signal:
         log.info("%s candidate: %s score %s/10.", symbol, signal["direction"], signal["score"])
     else:
-        log.info("%s rejected: no complete 15M/5M entry confirmation.", symbol)
+        log.info("%s rejected: no valid 15M/5M trigger.", symbol)
     return signal
 
 
+def price_text(symbol, value):
+    decimals = 2 if symbol == "BTC/USD" else 5
+    return f"{value:,.{decimals}f}"
+
+
 def format_signal(signal, alert_number):
+    symbol = signal["symbol"]
+    fmt = lambda value: price_text(symbol, value)
     reasons = "\n".join(f"• {reason}" for reason in signal["reasons"])
     return (
         "GOLD AI TRADER — TRADE SETUP\n"
         "Analysis scanner only | Not financial advice\n\n"
         f"Daily alert: {alert_number} of {MAX_DAILY_ALERTS}\n"
-        f"Symbol: {signal['symbol']}\n"
+        f"Symbol: {symbol}\n"
         f"Direction: {signal['direction']}\n"
-        f"Entry: {signal['entry']:.5f}\n"
-        f"Stop Loss: {signal['stop']:.5f}\n"
-        f"TP1 (1R): {signal['tp1']:.5f}\n"
-        f"TP2 (2R): {signal['tp2']:.5f}\n"
-        f"TP3 (3R): {signal['tp3']:.5f}\n"
+        f"Entry: {fmt(signal['entry'])}\n"
+        f"Stop Loss: {fmt(signal['stop'])}\n"
+        f"TP1 (1R): {fmt(signal['tp1'])}\n"
+        f"TP2 (2R): {fmt(signal['tp2'])}\n"
+        f"TP3 (3R): {fmt(signal['tp3'])}\n"
         f"Risk/reward to TP2: 1:{signal['rr_tp2']:.1f}\n"
         f"Setup quality score: {signal['score']}/10 (not win probability)\n\n"
         "ANALYSIS\n" + reasons + "\n\n"
         "Timeframes: 4H + 1H bias, 15M context, 5M trigger.\n"
         f"Ghana time (GMT): {utc_now().strftime('%Y-%m-%d %H:%M')}\n\n"
-        "Confirm the live price, spread and contract size on XM MT5. "
-        "XAUEUR is synthetically calculated from XAU/USD ÷ EUR/USD; "
-        "it is not a direct XM quote. Demo-test before risking money."
+        "Confirm live price, spread and contract size on XM MT5. "
+        "XAUEUR is synthetically calculated from XAU/USD ÷ EUR/USD, not a direct XM quote. "
+        "BTC/USD is scanned 24/7; confirm the exact BTCUSD instrument and trading hours "
+        "with your broker. Demo-test before risking money."
     )
 
 
 def main():
     now = utc_now()
-    if not trading_window_open(now):
-        log.info("Outside Ghana trading window (06:00-19:59) or weekend. No scan or Telegram alert.")
-        return
-
     if not all((API_KEY, TELEGRAM_TOKEN, TELEGRAM_CHAT_ID)):
         raise RuntimeError("A required GitHub Actions secret is missing.")
 
@@ -219,17 +224,34 @@ def main():
     state.setdefault("alerts_sent", len(sent_symbols))
 
     if state["alerts_sent"] >= MAX_DAILY_ALERTS:
-        log.info("Daily limit reached (%d/%d). No further scan or alert.", state["alerts_sent"], MAX_DAILY_ALERTS)
+        log.info("Daily limit reached (%d/%d). No further alerts.", state["alerts_sent"], MAX_DAILY_ALERTS)
         return
 
-    # Scan XAUEUR and every eligible Forex pair on every run throughout the day.
-    # XAUEUR remains compulsory and has first-alert priority; Forex candidates
-    # are evaluated continuously but held until the XAUEUR alert has been sent.
-    symbols_to_scan = ["XAUEUR"] + [s for s in FOREX_PAIRS if s not in sent_symbols]
+    fx_open = forex_window_open(now)
+    # BTC trades 24/7. Forex and synthetic XAUEUR are only scanned during
+    # weekdays from 06:00 to 19:59 Ghana time.
+    if fx_open:
+        symbols_to_scan = ["XAUEUR"] + FOREX_PAIRS + CRYPTO_PAIRS
+    else:
+        symbols_to_scan = CRYPTO_PAIRS.copy()
 
+    xaueur_sent = "XAUEUR" in sent_symbols
+    other_sent = any(symbol != "XAUEUR" for symbol in sent_symbols)
+
+    if xaueur_sent:
+        symbols_to_scan = [s for s in symbols_to_scan if s != "XAUEUR"]
+    if other_sent:
+        symbols_to_scan = [s for s in symbols_to_scan if s == "XAUEUR"]
+
+    symbols_to_scan = [s for s in symbols_to_scan if s not in sent_symbols]
     if not symbols_to_scan:
-        log.info("No unsent symbols remain for today's alert allowance.")
+        log.info("The available daily alert slot has already been used for eligible instruments.")
         return
+
+    log.info(
+        "Scanning %s. BTC/USD is available 24/7; weekday FX/XAUEUR window is 06:00-19:59 GMT.",
+        ", ".join(symbols_to_scan),
+    )
 
     cache = {}
 
@@ -256,26 +278,34 @@ def main():
             log.exception("%s scan failed: %s", symbol, error)
 
     if not candidates:
-        log.info("No qualifying setup found. Scanner will check again on the next 15-minute run.")
+        log.info("No qualifying setup found. Scanner will check again on the next hourly run.")
         return
 
-    # XAUEUR is sent as alert one. Once it has been sent, the best qualifying
-    # Forex setup is sent as alert two. Only one alert is sent per run.
-    if "XAUEUR" not in sent_symbols:
-        selected = next((item for item in candidates if item["symbol"] == "XAUEUR"), None)
-        if selected is None:
-            log.info("No XAUEUR setup yet. Forex alerts remain on hold because XAUEUR is compulsory.")
-            return
+    # XAUEUR gets its reserved weekday slot whenever it has a valid setup.
+    # If it has none, a valid Forex/BTC setup is still sent instead of being held.
+    xaueur_candidate = next((item for item in candidates if item["symbol"] == "XAUEUR"), None)
+    if fx_open and not xaueur_sent and xaueur_candidate:
+        selected = xaueur_candidate
     else:
-        candidates.sort(
-            key=lambda item: (item["score"], item.get("structure_strength", 0)),
-            reverse=True,
-        )
-        selected = candidates[0]
+        non_gold = [item for item in candidates if item["symbol"] != "XAUEUR"]
+        if non_gold:
+            non_gold.sort(
+                key=lambda item: (item["score"], item.get("structure_strength", 0)),
+                reverse=True,
+            )
+            selected = non_gold[0]
+        elif xaueur_candidate:
+            selected = xaueur_candidate
+        else:
+            log.info("No candidate fits the remaining daily alert slot.")
+            return
 
-    news_block, news_reason = get_news_block()
+    news_block, news_reason = get_news_block(selected["symbol"])
     if news_block:
-        log.warning("Alert blocked by news protection: %s. Scanner will retry next run.", news_reason)
+        log.warning(
+            "%s alert blocked by relevant high-impact news protection: %s. Will retry next run.",
+            selected["symbol"], news_reason
+        )
         return
 
     next_number = state["alerts_sent"] + 1
@@ -284,7 +314,7 @@ def main():
     state["alerts_sent"] = next_number
     save_state(state)
     log.info(
-        "Daily alert %d/%d sent for %s. Scanner will continue looking for the remaining setup.",
+        "Daily alert %d/%d sent for %s. Remaining eligible setup will be checked on the next run.",
         next_number, MAX_DAILY_ALERTS, selected["symbol"]
     )
 
