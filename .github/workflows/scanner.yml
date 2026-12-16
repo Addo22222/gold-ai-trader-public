@@ -2,8 +2,9 @@ name: Gold AI Trader Scanner
 
 on:
   schedule:
-    # Ghana is UTC. Scan every 15 minutes from 06:00 through 19:45, Monday-Friday.
-    - cron: "*/15 6-19 * * 1-5"
+    # Run hourly, every day. The scanner itself applies market-session rules:
+    # BTC/USD 24/7; Forex and synthetic XAUEUR weekdays 06:00-19:59 Ghana time.
+    - cron: "0 * * * *"
   workflow_dispatch:
 
 permissions:
