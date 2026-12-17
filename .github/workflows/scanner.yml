@@ -2,9 +2,10 @@ name: Gold AI Trader Scanner
 
 on:
   schedule:
-    # Run hourly, every day. The scanner itself applies market-session rules:
-    # BTC/USD 24/7; Forex and synthetic XAUEUR weekdays 06:00-19:59 Ghana time.
-    - cron: "0 * * * *"
+    # Scan every 20 minutes, all day. 9 source symbols x 72 weekday runs
+    # = 648 Twelve Data credits/day, below the Basic plan's 800/day cap.
+    # On weekends only BTC/USD is fetched (72 credits/day).
+    - cron: "*/20 * * * *"
   workflow_dispatch:
 
 permissions:
